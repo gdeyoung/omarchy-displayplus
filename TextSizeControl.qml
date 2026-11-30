@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
+import "Probe.js" as Probe
 
 // Fork addition: text-size control on the display panel's front page.
 // Same semantics as the stock omarchy.monitor panel: a slider that snaps to
@@ -15,6 +16,9 @@ Column {
   property color dim: Qt.darker(foreground, 1.5)
   property color accent: Color.accent
   property string fontFamily: Style.font.family
+  // Every exit of the text-size CLI, handed to the panel that owns the
+  // probe counters (Panel.noteProbeExit).
+  signal probeExited(string which, int code, int status)
 
   // Curated macOS-style notches (px), same list as the stock panel.
   readonly property var textSizeStops: [9, 10, 11, 12, 14, 16, 20]
@@ -44,7 +48,9 @@ Column {
   function applyStopIndex(idx) {
     if (idx < 0 || idx >= textSizeStops.length) return
     textSizePreviewIndex = idx
-    textSetProc.command = ["omarchy-display-text-size", String(textSizeStops[idx])]
+    // Under Probe.js's deadline: a hung CLI dies at 5 s instead of keeping
+    // `running` set, so the next drag starts a fresh run.
+    textSetProc.command = Probe.wrap(Probe.DEADLINE_MS.textSize, ["omarchy-display-text-size", String(textSizeStops[idx])])
     if (!textSetProc.running) textSetProc.running = true
   }
 
@@ -118,8 +124,10 @@ Column {
 
   Process {
     id: textSetProc
-    command: ["true"]
+    // placeholder until the first stop is chosen; wrapped like every command
+    command: Probe.wrap(Probe.DEADLINE_MS.textSize, ["true"])
     onExited: function(exitCode, exitStatus) {
+      root.probeExited("textSize", exitCode, exitStatus)
       // CLI succeeded: the shell's Style engine re-reads the config; stop
       // overriding the displayed value and follow the live base size again.
       if (exitCode === 0) root.textSizePreviewIndex = -1

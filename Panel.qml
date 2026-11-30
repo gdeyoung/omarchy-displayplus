@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
+import "Probe.js" as Probe
 
 Panel {
   id: root
@@ -107,6 +108,37 @@ Panel {
   property bool brightnessSetQueued: false
   property string brightnessSetConnector: ""
   property string pendingBrightnessConnector: ""
+
+  // --- probe lifecycle (v2.8.0 probe deadline) -----------------------------
+  // Every Process runs under Probe.js's deadline (timeout(1)). Last exit
+  // code per process plus counters for a status readback: 0 = clean; a run
+  // that hit its deadline exits 124 (TERM took), 137, or 9 with CrashExit
+  // (timeout(1) had to KILL its process group). A deadline shows as the
+  // error line; `running` clears on death, so every guard above re-arms.
+  property var probeExits: ({})
+  property int probeFailures: 0
+  property int probeDeadlines: 0
+  readonly property var probeLabels: ({
+    which: "hyprmoncfg version",
+    service: "hyprmoncfg service",
+    brightness: "Display brightness",
+    brightnessSet: "Display brightness",
+    barWidth: "Bar width",
+    barWidthSet: "Bar width",
+    windowMode: "Window mode",
+    windowModeSet: "Window mode",
+    serviceAction: "hyprmoncfg service",
+    textSize: "Text size"
+  })
+
+  function noteProbeExit(which, code, status) {
+    root.probeExits[which] = code
+    if (code !== 0) root.probeFailures++
+    if (code === 124 || code === 137 || (code === 9 && status === ExitStatus.CrashExit)) {
+      root.probeDeadlines++
+      root.lastError = root.probeLabels[which] + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
 
   readonly property var monitorSummaries: document && document.monitors instanceof Array ? document.monitors : []
   readonly property var layoutDisplays: root.daemonPreview && root.daemonPreview.profile
@@ -363,8 +395,8 @@ Panel {
 
   function refreshBarWidth() {
     if (!root.opened || barWidthProbe.running) return
-    barWidthProbe.command = ["sh", "-c",
-      "jq -r '.bar.widthPercent // 100' \"$HOME/.config/omarchy/shell.json\" 2>/dev/null || echo 100"]
+    barWidthProbe.command = Probe.wrap(Probe.DEADLINE_MS.barWidth, ["sh", "-c",
+      "jq -r '.bar.widthPercent // 100' \"$HOME/.config/omarchy/shell.json\" 2>/dev/null || echo 100"])
     barWidthProbe.running = true
   }
 
@@ -382,7 +414,8 @@ Panel {
     var pct = Math.round(Number(value))
     if (!isFinite(pct) || pct < 50 || pct > 100) pct = 100
     root.barWidthPending = true
-    barWidthSet.command = ["bash", "-c", resolveHelper("ultrawide-bar-width") + " " + String(pct)]
+    barWidthSet.command = Probe.wrap(Probe.DEADLINE_MS.barWidthSet,
+      ["bash", "-c", resolveHelper("ultrawide-bar-width") + " " + String(pct)])
     barWidthSet.running = true
   }
 
@@ -390,8 +423,8 @@ Panel {
 
   function refreshWindowMode() {
     if (!root.opened || windowModeProbe.running) return
-    windowModeProbe.command = ["bash", "-c",
-      "out=$(" + resolveHelper("ultrawide-mode") + " status); rc=$?; if [[ $rc -ne 0 || \"$out\" == *__MISSING__* ]]; then exit 127; fi; printf '%s' \"$out\""]
+    windowModeProbe.command = Probe.wrap(Probe.DEADLINE_MS.windowMode, ["bash", "-c",
+      "out=$(" + resolveHelper("ultrawide-mode") + " status); rc=$?; if [[ $rc -ne 0 || \"$out\" == *__MISSING__* ]]; then exit 127; fi; printf '%s' \"$out\""])
     windowModeProbe.running = true
   }
 
@@ -399,7 +432,8 @@ Panel {
     if (!root.windowModeAvailable || root.windowModePending !== "") return
     var choice = ["float", "tile", "off"].indexOf(value) < 0 ? "off" : value
     root.windowModePending = choice
-    windowModeSet.command = ["bash", "-c", resolveHelper("ultrawide-mode") + " " + choice]
+    windowModeSet.command = Probe.wrap(Probe.DEADLINE_MS.windowModeSet,
+      ["bash", "-c", resolveHelper("ultrawide-mode") + " " + choice])
     windowModeSet.running = true
   }
 
@@ -449,7 +483,8 @@ Panel {
     root.brightnessReadQueued = false
     root.brightnessReadConnector = connector
     if (!root.brightnessAvailable) root.brightnessLoading = true
-    brightnessReadProcess.command = ["omarchy-brightness-display", "--monitor", connector]
+    brightnessReadProcess.command = Probe.wrap(Probe.DEADLINE_MS.brightness,
+      ["omarchy-brightness-display", "--monitor", connector])
     brightnessReadProcess.running = true
   }
 
@@ -462,9 +497,9 @@ Panel {
   function startBrightnessSet(connector, percent) {
     if (connector === "") return
     root.brightnessSetConnector = connector
-    brightnessSetProcess.command = [
+    brightnessSetProcess.command = Probe.wrap(Probe.DEADLINE_MS.brightnessSet, [
       "omarchy-brightness-display", "--no-osd", "--monitor", connector, percent + "%"
-    ]
+    ])
     brightnessSetProcess.running = true
   }
 
@@ -488,17 +523,18 @@ Panel {
   function checkInstallation() {
     if (whichProcess.running) return
     if (!root.installationStateKnown) root.checkingInstallation = true
-    whichProcess.command = [
+    whichProcess.command = Probe.wrap(Probe.DEADLINE_MS.which, [
       "sh",
       "-c",
       "if command -v hyprmoncfg >/dev/null 2>&1; then hyprmoncfg version; else exit 1; fi"
-    ]
+    ])
     whichProcess.running = true
   }
 
   function checkServiceState() {
     if (!root.compatible || serviceProcess.running || enabledProcess.running || activeProcess.running) return
-    enabledProcess.command = ["systemctl", "--user", "is-enabled", "--quiet", "hyprmoncfgd.service"]
+    enabledProcess.command = Probe.wrap(Probe.DEADLINE_MS.service,
+      ["systemctl", "--user", "is-enabled", "--quiet", "hyprmoncfgd.service"])
     enabledProcess.running = true
   }
 
@@ -508,9 +544,9 @@ Panel {
     root.serviceActionPending = true
     root.serviceTargetManaged = enabled === true
     root.serviceAction = enabled === true ? "enable" : "disable"
-    serviceProcess.command = enabled === true
+    serviceProcess.command = Probe.wrap(Probe.DEADLINE_MS.serviceAction, enabled === true
       ? ["sh", "-c", "systemctl --user enable --now hyprmoncfgd.service && hyprmoncfg manage"]
-      : ["hyprmoncfg", "unmanage"]
+      : ["hyprmoncfg", "unmanage"])
     serviceProcess.running = true
   }
 
@@ -520,12 +556,13 @@ Panel {
     root.serviceActionPending = true
     root.serviceTargetManaged = true
     root.serviceAction = "restart"
-    serviceProcess.command = ["systemctl", "--user", "restart", "hyprmoncfgd.service"]
+    serviceProcess.command = Probe.wrap(Probe.DEADLINE_MS.serviceAction,
+      ["systemctl", "--user", "restart", "hyprmoncfgd.service"])
     serviceProcess.running = true
   }
 
   function launchTui() {
-    tuiProcess.command = ["gtk-launch", "hyprmoncfg-omarchy"]
+    tuiProcess.command = Probe.wrap(Probe.DEADLINE_MS.tui, ["gtk-launch", "hyprmoncfg-omarchy"])
     root.close()
     Qt.callLater(function() { tuiProcess.startDetached() })
   }
@@ -1480,7 +1517,8 @@ Panel {
   Process {
     id: whichProcess
     stdout: StdioCollector { id: versionOutput; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("which", exitCode, exitStatus)
       root.checkingInstallation = false
       root.installationStateKnown = true
       var probedInstalled = exitCode === 0
@@ -1501,9 +1539,11 @@ Panel {
   Process {
     id: windowModeProbe
     stdout: StdioCollector { id: windowModeOutput; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("windowMode", exitCode, exitStatus)
       root.windowModeKnown = true
-      root.windowModeAvailable = exitCode !== 127
+      // exit 0 only: a deadline (124) or any other death must not read as "available"
+      root.windowModeAvailable = exitCode === 0
       if (root.windowModeAvailable) {
         var status = String(windowModeOutput.text || "").trim()
         root.windowMode = ["float", "tile", "off"].indexOf(status) >= 0 ? status : "off"
@@ -1514,7 +1554,8 @@ Panel {
   Process {
     id: barWidthProbe
     stdout: StdioCollector { id: barWidthOutput; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("barWidth", exitCode, exitStatus)
       var pct = Math.round(Number(String(barWidthOutput.text || "").trim()))
       root.barWidthPercent = isFinite(pct) && pct >= 50 && pct <= 100 ? pct : 100
     }
@@ -1522,18 +1563,19 @@ Panel {
 
   Process {
     id: barWidthSet
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       root.barWidthPending = false
       if (exitCode !== 0) {
         root.lastError = "ultrawide-bar-width failed (exit " + exitCode + ")"
         root.refreshBarWidth()
       }
+      root.noteProbeExit("barWidthSet", exitCode, exitStatus)
     }
   }
 
   Process {
     id: windowModeSet
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       if (exitCode === 0) {
         root.windowMode = root.windowModePending
         root.windowModePending = ""
@@ -1542,21 +1584,25 @@ Panel {
         root.lastError = "ultrawide-mode failed (exit " + exitCode + ")"
         root.refreshWindowMode()
       }
+      root.noteProbeExit("windowModeSet", exitCode, exitStatus)
     }
   }
 
   Process {
     id: enabledProcess
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("service", exitCode, exitStatus)
       root.serviceEnabled = exitCode === 0
-      activeProcess.command = ["systemctl", "--user", "is-active", "--quiet", "hyprmoncfgd.service"]
+      activeProcess.command = Probe.wrap(Probe.DEADLINE_MS.service,
+        ["systemctl", "--user", "is-active", "--quiet", "hyprmoncfgd.service"])
       activeProcess.running = true
     }
   }
 
   Process {
     id: activeProcess
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("service", exitCode, exitStatus)
       var wasActive = root.serviceActive
       root.serviceActive = exitCode === 0
       root.serviceStateKnown = true
@@ -1593,7 +1639,7 @@ Panel {
   Process {
     id: serviceProcess
     stderr: StdioCollector { id: serviceStderr; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       var action = root.serviceAction
       if (exitCode !== 0) {
         root.serviceActionPending = false
@@ -1607,6 +1653,7 @@ Panel {
         connectionGraceTimer.restart()
         reconnectTimer.restart()
       }
+      root.noteProbeExit("serviceAction", exitCode, exitStatus)
       if (exitCode === 0) serviceConfirmationTimer.restart()
       serviceRefreshTimer.restart()
     }
@@ -1638,7 +1685,8 @@ Panel {
   Process {
     id: brightnessReadProcess
     stdout: StdioCollector { id: brightnessReadOutput; waitForEnd: true }
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("brightness", exitCode, exitStatus)
       var connector = root.brightnessReadConnector
       var parsed = Number(String(brightnessReadOutput.text || "").trim())
       if (connector === root.brightnessConnector) {
@@ -1655,7 +1703,8 @@ Panel {
 
   Process {
     id: brightnessSetProcess
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
+      root.noteProbeExit("brightnessSet", exitCode, exitStatus)
       var completedConnector = root.brightnessSetConnector
       if (exitCode !== 0 && completedConnector === root.brightnessConnector) {
         root.brightnessAvailable = false
@@ -2175,6 +2224,7 @@ Panel {
             dim: root.dim
             accent: Color.accent
             fontFamily: root.fontFamily
+            onProbeExited: function(which, code, status) { root.noteProbeExit(which, code, status) }
           }
 
           PerMonitorScaleControl {
