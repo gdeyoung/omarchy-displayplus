@@ -289,8 +289,12 @@ test("every wrapped Process notes its exit under the key it was wrapped with, wi
 test("the deadline decode: Panel.noteProbeExit counts the three timeout(1) deaths as deadlines and nothing else", () => {
   const rootObj = { probeExits: {}, probeFailures: 0, probeDeadlines: 0, lastError: "",
     probeLabels: { brightness: "Display brightness", service: "hyprmoncfg service" } };
-  const ExitStatus = { NormalExit: 0, CrashExit: 1 };
-  const note = panelFunction("noteProbeExit", rootObj, { ExitStatus });
+  // No `ExitStatus` in the context on purpose: the engine resolves no such
+  // name from a Panel — a live load threw `ReferenceError: ExitStatus is not
+  // defined` on the KILL shape, which skipped the busy-flag clearing that
+  // follows the note in every onExited. CrashExit arrives as the plain
+  // number 1, decoded the way every sibling plugin decodes it.
+  const note = panelFunction("noteProbeExit", rootObj, {});
   note("brightness", 0, 0);
   assert.deepEqual([rootObj.probeFailures, rootObj.probeDeadlines, rootObj.lastError], [0, 0, ""], "a clean exit is not a failure");
   assert.equal(rootObj.probeExits.brightness, 0);

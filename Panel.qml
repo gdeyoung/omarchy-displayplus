@@ -112,9 +112,10 @@ Panel {
   // --- probe lifecycle (v2.8.0 probe deadline) -----------------------------
   // Every Process runs under Probe.js's deadline (timeout(1)). Last exit
   // code per process plus counters for a status readback: 0 = clean; a run
-  // that hit its deadline exits 124 (TERM took), 137, or 9 with CrashExit
-  // (timeout(1) had to KILL its process group). A deadline shows as the
-  // error line; `running` clears on death, so every guard above re-arms.
+  // that hit its deadline exits 124 (TERM took), 137, or 9 with exit status
+  // 1 — CrashExit (timeout(1) had to KILL its process group). A deadline
+  // shows as the error line; `running` clears on death, so every guard above
+  // re-arms.
   property var probeExits: ({})
   property int probeFailures: 0
   property int probeDeadlines: 0
@@ -134,7 +135,10 @@ Panel {
   function noteProbeExit(which, code, status) {
     root.probeExits[which] = code
     if (code !== 0) root.probeFailures++
-    if (code === 124 || code === 137 || (code === 9 && status === ExitStatus.CrashExit)) {
+    // `status` is the engine's plain-number QProcess::ExitStatus (CrashExit =
+    // 1); the enum name is not resolvable from a Panel, and naming it threw a
+    // ReferenceError on the KILL shape — right before the busy-flag clearing.
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
       root.probeDeadlines++
       root.lastError = root.probeLabels[which] + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
     }
